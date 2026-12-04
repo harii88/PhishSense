@@ -141,6 +141,7 @@ def write_pdf(session: Session, admin_id: int, path: Path) -> Path:
     errs = admin.mistakes(session, admin_id)
     models = admin.model_info(session, admin_id)
     users = admin.users_table(session, admin_id)
+    effect = admin.training_effect(session, admin_id)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -227,6 +228,29 @@ def write_pdf(session: Session, admin_id: int, path: Path) -> Path:
                  u.profile or "-", u.risk_level or "-", pct(u.click_rate),
                  pct(u.report_accuracy)] for u in users[:40]], font=7,
                widths=[2.2, 2.2, 0.9, 1, 2.4, 1.1, 0.9, 0.9])
+        pdf.savefig(fig)
+
+        # Page 5: training effectiveness (measured change)
+        fig = _page("Is the training working?")
+        lines = [
+            f"Trainees with two or more sessions: {effect.trainees_compared}",
+            f"Mistakes on phishing emails - first session: {pct(effect.mean_first_mistakes)}   "
+            f"latest session: {pct(effect.mean_latest_mistakes)}",
+            f"Phishing reported - first session: {pct(effect.mean_first_reports)}   "
+            f"latest session: {pct(effect.mean_latest_reports)}",
+            f"Fewer mistakes than at the start: {effect.improved}   same: {effect.unchanged}"
+            f"   more: {effect.worse}",
+            "Before = sessions up to when a training was assigned; after = sessions after its",
+            "quiz was passed. Later sessions are usually harder; there is no comparison group.",
+        ]
+        for i, line in enumerate(lines):
+            fig.text(0.07, 0.90 - i * 0.025, line, fontsize=10 if i < 4 else 8.5,
+                     color="#0f172a" if i < 4 else "#64748b")
+        _table(fig, [0.07, 0.35, 0.86, 0.35],
+               ["Training topic", "Measured by", "Compared", "Before", "After", "Improved"],
+               [[t.topic_label, t.measure.label[:38], t.trainings, pct(t.mean_before),
+                 pct(t.mean_after), f"{t.improved} of {t.trainings}"] for t in effect.topics],
+               widths=[2.2, 3.6, 1.1, 1, 1, 1.2])
         pdf.savefig(fig)
     return path
 

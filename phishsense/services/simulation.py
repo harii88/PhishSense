@@ -48,7 +48,7 @@ from phishsense.data.models import (
     UserVectorLevel,
     utcnow,
 )
-from phishsense.services import features, tracking
+from phishsense.services import features, gateway, tracking
 
 
 class SimulationError(Exception):
@@ -251,6 +251,7 @@ def start_session(
         sim.deliveries.append(SessionEmail(email=email, position=position))
     session.add(sim)
     session.flush()
+    gateway.screen_session(session, sim, rng)   # banners + Spam folder; scoring unaffected
     return sim
 
 

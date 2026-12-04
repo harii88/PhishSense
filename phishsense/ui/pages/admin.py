@@ -134,12 +134,47 @@ class AdminOverviewPage(_Page):
             card.body.addWidget(chart)
             charts.addWidget(card)
         self.col.addLayout(charts)
+
+        effect = Card("Is the training working? (measured, not predicted)")
+        self.effect_text = label("", wrap=True)
+        effect.body.addWidget(self.effect_text)
+        self.effect_table = _table(["Training topic", "Measured by", "Trainings compared",
+                                    "Before (mean)", "After (mean)", "Followed by improvement"])
+        self.effect_table.setMinimumHeight(170)
+        effect.body.addWidget(self.effect_table)
+        effect.body.addWidget(label(
+            "Before = sessions up to when the training was assigned; after = sessions after "
+            "its quiz was passed. Later sessions are usually harder (adaptive difficulty). "
+            "There is no untrained comparison group, so this shows change, not proof of cause.",
+            "Disclaimer", wrap=True))
+        self.col.addWidget(effect)
         self.col.addStretch()
+
+    def _show_effect(self, e) -> None:
+        if e.trainees_compared:
+            self.effect_text.setText(
+                f"{e.trainees_compared} trainee(s) with two or more sessions. Mistakes on "
+                f"phishing emails: first session {pct(e.mean_first_mistakes)} on average, "
+                f"latest session {pct(e.mean_latest_mistakes)}. Phishing reported: "
+                f"{pct(e.mean_first_reports)} -> {pct(e.mean_latest_reports)}. "
+                f"Fewer mistakes than at the start: {e.improved}; the same: {e.unchanged}; "
+                f"more: {e.worse}.")
+        else:
+            self.effect_text.setText("Not enough data yet: trainees need two completed sessions.")
+        _fill(self.effect_table, [
+            [_cell(t.topic_label), _cell(t.measure.label), _cell(t.trainings),
+             _cell(t.mean_before, pct(t.mean_before)), _cell(t.mean_after, pct(t.mean_after)),
+             _cell(t.improved / t.trainings, f"{t.improved} of {t.trainings}")]
+            for t in e.topics
+        ])
 
     def refresh(self) -> None:
         o = self.load(admin.overview)
         if o is None:
             return
+        effect = self.load(admin.training_effect)
+        if effect is not None:
+            self._show_effect(effect)
         self.trainees.set(str(o.trainees), f"{o.sample_trainees} sample users, "
                           f"{o.assessed} assessed")
         self.sessions.set(str(o.sessions_completed), f"{o.sessions_failed} failed "

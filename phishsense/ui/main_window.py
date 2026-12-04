@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 
 from phishsense.ui.context import AppContext
 from phishsense.ui.dialogs import AccountDialog
+from phishsense.ui.pages.checker import CheckerPage
 from phishsense.ui.pages.dashboard import DashboardPage
 from phishsense.ui.pages.inbox import InboxPage
 from phishsense.ui.pages.admin import (
@@ -61,6 +62,7 @@ class MainWindow(QMainWindow):
             self._add_page("Simulated inbox", InboxPage(ctx, self.navigate))
             self._add_page("Training", TrainingPage(ctx, self.navigate))
             self._add_page("Progress", ProgressPage(ctx))
+            self._add_page("Check an email", CheckerPage(ctx))
         self.nav.currentRowChanged.connect(self._show_row)
         self.nav.setCurrentRow(0)
 

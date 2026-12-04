@@ -13,6 +13,7 @@ idempotently.
 from phishsense.data.content.emails import EMAILS
 from phishsense.data.content.modules import MODULES
 from phishsense.data.content.questions import QUESTIONS
+from phishsense.data.content.spam import SPAM_EMAILS
 
 # The only genuine domains in the fictional world. A host belongs to one of
 # them if it equals the domain or ends with "." + domain.
@@ -54,6 +55,7 @@ __all__ = [
     "EMAILS",
     "MODULES",
     "QUESTIONS",
+    "SPAM_EMAILS",
     "TRUSTED_DOMAINS",
     "BASELINE_EMAIL_CODES",
     "DANGEROUS_EXTENSIONS",

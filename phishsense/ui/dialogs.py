@@ -14,11 +14,13 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFormLayout,
     QHBoxLayout,
+    QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
     QRadioButton,
     QScrollArea,
+    QTextBrowser,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -47,36 +49,89 @@ def _bullets(items) -> str:
 
 
 # ---------------------------------------------------------------------------
-class ConsequenceDialog(QDialog):
+def _rich_label(text: str) -> QLabel:
+    widget = label(theme.rich(text), wrap=True)
+    widget.setTextFormat(Qt.TextFormat.RichText)
+    return widget
+
+
+class ReplayDialog(QDialog):
+    """The red-flag replay: the email shown again with every red flag
+    highlighted in place and numbered, what each one means, the habit that
+    catches it, and the trainer's notes (DESIGN.md section 15).
+
+    ``email`` is an InboxEmail or a ReviewRow (both carry the email's parts).
+    """
+
+    def __init__(self, email, intro_title: str, intro_html: str, colour: str,
+                 parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setWindowTitle("Red-flag replay" if email.is_phishing else "Simulation")
+        self.resize(860, 760)
+        self.replay = facade.replay(email)
+
+        outer = QVBoxLayout(self)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        content = QWidget()
+        col = QVBoxLayout(content)
+        scroll.setWidget(content)
+        outer.addWidget(scroll)
+
+        title = label(intro_title, "PageTitle")
+        title.setStyleSheet(f"color: {colour};")
+        col.addWidget(title)
+        col.addWidget(_rich_label(intro_html))
+
+        heading = ("Here is the same email again. Each red flag is highlighted and numbered:"
+                   if email.is_phishing else "The email:")
+        col.addWidget(label(heading, "CardTitle"))
+        self.view = QTextBrowser()
+        self.view.setOpenLinks(False)
+        self.view.setOpenExternalLinks(False)
+        self.view.setHtml(self.replay.html)
+        self.view.setMinimumHeight(260)
+        col.addWidget(self.view)
+
+        if self.replay.flags:
+            flags = Card("Red flags")
+            for f in self.replay.flags:
+                flags.body.addWidget(_rich_label(
+                    f"<b style='color:{theme.BAD}'>[{f.number}] {html.escape(f.title)}</b> - "
+                    f"{html.escape(f.detail)}"))
+            col.addWidget(flags)
+            habits = Card("Next time")
+            habits.body.addWidget(_rich_label(_bullets(self.replay.habits)))
+            col.addWidget(habits)
+        notes = Card("Trainer's notes" if email.is_phishing else "Why it is genuine")
+        notes.body.addWidget(_rich_label(_bullets(email.indicators)))
+        col.addWidget(notes)
+        col.addStretch()
+
+        ok = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok)
+        ok.accepted.connect(self.accept)
+        outer.addWidget(ok)
+
+
+class ConsequenceDialog(ReplayDialog):
     """Shown right after a link click or attachment open (teachable moment)."""
 
     def __init__(self, email: facade.InboxEmail, event_type: str, parent: QWidget | None = None):
-        super().__init__(parent)
-        self.setWindowTitle("Simulation")
-        self.setMinimumWidth(480)
-        col = QVBoxLayout(self)
         what = (f"the link to <code>{html.escape(email.link_url or '')}</code>"
                 if event_type == config.EVENT_LINK_CLICK
                 else f"the attachment <code>{html.escape(email.attachment_name or '')}</code>")
         if email.is_phishing:
-            title = label("This was a simulated phishing email", "PageTitle")
-            title.setStyleSheet(f"color: {theme.BAD};")
-            text = (f"You opened {what}. In a real attack this could have given the attacker "
-                    "your password or installed malware. Nothing was opened here.<br><br>"
-                    "<b>What gave it away:</b>" + _bullets(email.indicators))
+            super().__init__(
+                email, "This was a simulated phishing email",
+                f"You opened {what}. In a real attack this could have given the attacker "
+                "your password or installed malware. Nothing was opened here. Take a minute "
+                "to see what you could have noticed.", theme.BAD, parent)
         else:
-            title = label("This email was genuine", "PageTitle")
-            title.setStyleSheet(f"color: {theme.GOOD};")
-            text = (f"You opened {what}. That was safe this time. In the simulation nothing "
-                    "is opened.<br><br><b>Why it is genuine:</b>" + _bullets(email.indicators))
-        col.addWidget(title)
-        body = label(theme.rich(text), wrap=True)
-        body.setTextFormat(Qt.TextFormat.RichText)
-        col.addWidget(body)
-        col.addStretch()
-        ok = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok)
-        ok.accepted.connect(self.accept)
-        col.addWidget(ok)
+            super().__init__(
+                email, "This email was genuine",
+                f"You opened {what}. That was safe this time. In the simulation nothing "
+                "is opened.", theme.GOOD, parent)
 
 
 # ---------------------------------------------------------------------------
@@ -121,17 +176,25 @@ class ResultsDialog(QDialog):
             f"{result.phishing_reported}, clicked/opened {result.phishing_compromised}.",
             wrap=True))
 
-        tree = QTreeWidget()
-        tree.setHeaderLabels(["#", "From", "Subject", "Type", "Your action", "Result"])
+        col.addWidget(self._filter_card(result))
+
+        col.addWidget(label("Double-click an email to replay it with its red flags highlighted.",
+                            "Muted"))
+        self.result = result
+        self.tree = tree = QTreeWidget()
+        tree.setHeaderLabels(["#", "From", "Subject", "Type", "Filter", "Your action", "Result"])
         tree.setRootIsDecorated(True)
         tree.setMinimumHeight(300)
-        for row in result.rows:
+        tree.itemDoubleClicked.connect(self._on_double_click)
+        for index, row in enumerate(result.rows):
             verdict, colour = _verdict(row)
             item = QTreeWidgetItem([
                 str(row.position + 1), f"{row.sender_name} <{row.sender_address}>",
-                row.subject, row.category_label, _DECISIONS[row.decision], verdict,
+                row.subject, row.category_label, _FILTER_TEXT[row.gateway_verdict],
+                _DECISIONS[row.decision], verdict,
             ])
-            item.setForeground(5, QBrush(QColor(colour)))
+            item.setData(0, Qt.ItemDataRole.UserRole, index)
+            item.setForeground(6, QBrush(QColor(colour)))
             heading = "Red flags:" if row.is_phishing else "Why it is genuine:"
             tree.addTopLevelItem(item)
             for text in (heading, *[f"• {t}" for t in row.indicators]):
@@ -141,7 +204,7 @@ class ResultsDialog(QDialog):
                     child.setForeground(0, QBrush(QColor(theme.SLATE)))
             if row.correct is False:                 # mistakes open with their red flags
                 item.setExpanded(True)
-        for column, width in enumerate([40, 270, 260, 150, 140, 80]):
+        for column, width in enumerate([40, 215, 215, 135, 75, 115, 70]):
             tree.setColumnWidth(column, width)
         col.addWidget(tree)
 
@@ -181,6 +244,61 @@ class ResultsDialog(QDialog):
         close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         close.rejected.connect(self.accept)
         outer.addWidget(close)
+
+    @staticmethod
+    def _filter_card(result: facade.ResultView) -> Card:
+        """How the mail gateway and the trainee shared the work this session."""
+        card = Card("The mail filter and you")
+        phishing = [r for r in result.rows if r.is_phishing]
+        flagged = sum(1 for r in phishing if r.gateway_verdict != config.GATEWAY_CLEAN)
+        unflagged = [r for r in phishing if r.gateway_verdict == config.GATEWAY_CLEAN]
+        caught = sum(1 for r in unflagged if r.decision == config.DECISION_REPORTED)
+        if result.kind == config.SESSION_KIND_BASELINE:
+            first = ("This was your baseline, shown without banners to measure you alone. "
+                     f"The filter still kept {result.spam_caught} obvious phishing email(s) "
+                     "in Spam.")
+        else:
+            first = (f"The filter kept {result.spam_caught} email(s) in Spam and put a "
+                     f"warning banner on {flagged} of the {len(phishing)} phishing email(s) "
+                     "that reached you.")
+        text = (f"{first} <b>{len(unflagged)} phishing email(s) had nothing a filter could "
+                f"catch</b> - only you could stop them. You reported {caught} of those.")
+        if result.newly_blocked:
+            text += ("<br><br><b>Your reports protect others:</b> "
+                     + ", ".join(f"<code>{html.escape(d)}</code>" for d in result.newly_blocked)
+                     + (" is" if len(result.newly_blocked) == 1 else " are")
+                     + " now on the filter's blocklist, so colleagues who get mail from "
+                     "there will see a red warning.")
+        card.body.addWidget(_rich_label(text))
+        return card
+
+    def _on_double_click(self, item: QTreeWidgetItem, _column: int) -> None:
+        while item.parent() is not None:
+            item = item.parent()
+        row = self.result.rows[item.data(0, Qt.ItemDataRole.UserRole)]
+        self.open_replay(row)
+
+    def open_replay(self, row: facade.ReviewRow) -> None:
+        verdict, colour = _verdict(row)
+        if row.is_phishing:
+            intro = ("Phishing email. " + {
+                "Correct": "You reported it - well spotted. These are the signs you used.",
+                "Missed": "You left it without reporting it. These are the signs to look for.",
+            }.get(verdict, "You fell for it. These are the signs you could have noticed."))
+            title = "Red-flag replay"
+        else:
+            intro = "Genuine email. " + ("You treated it correctly." if verdict == "Correct"
+                                         else "This one was safe.")
+            title = "Genuine email"
+        ReplayDialog(row, title, intro, colour, self).exec()
+
+
+_FILTER_TEXT = {
+    config.GATEWAY_CLEAN: "-",
+    config.GATEWAY_WARNING: "Warning",
+    config.GATEWAY_DANGER: "Dangerous",
+    config.GATEWAY_SPAM: "Spam",
+}
 
 
 # ---------------------------------------------------------------------------

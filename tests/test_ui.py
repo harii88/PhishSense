@@ -102,7 +102,7 @@ def test_register_and_sign_in(ctx):
 
 # --------------------------------------------------------------- pages
 def test_all_pages_render_for_new_trainee(window):
-    for title in ["Dashboard", "Simulated inbox", "Training", "Progress"]:
+    for title in ["Dashboard", "Simulated inbox", "Training", "Progress", "Check an email"]:
         window.navigate(title)
         assert window.stack.currentWidget() is window.page(title)
     inbox = window.page("Simulated inbox")
@@ -316,4 +316,87 @@ def test_consequence_dialog_builds(trainee):
     genuine = next(e for e in view.emails if not e.is_phishing and e.link_url)
     for email in (phishing, genuine):
         dlg = ConsequenceDialog(email, config.EVENT_LINK_CLICK)
+        assert bool(dlg.replay.flags) == email.is_phishing      # red flags only on phishing
+        assert not dlg.view.openLinks()
         dlg.close()
+
+
+# ------------------------------------------------------- mail gateway UI
+def test_spam_folder_is_read_only_and_unscored(window):
+    inbox = window.page("Simulated inbox")
+    window.navigate("Simulated inbox")
+    inbox.start()
+    assert inbox.folders.count() == 2 and inbox.lists.currentIndex() == 0
+    before = events(window.ctx)
+
+    inbox.folders.setCurrentRow(1)
+    assert inbox.lists.currentIndex() == 1
+    assert inbox.spam_list.count() == config.SPAM_FOLDER_SIZE
+    inbox.spam_list.setCurrentRow(0)
+    spam = inbox.view.spam[0]
+    assert inbox.subject.text() == spam.subject
+    assert inbox.banner.isVisibleTo(inbox) and "Spam" in inbox.banner.text()
+    assert not inbox.report_button.isVisibleTo(inbox)
+    inbox.details_button.setChecked(True)
+    assert spam.sender_address in inbox.sender_address.text()
+    if spam.link_url:
+        inbox._on_highlighted(QUrl(spam.link_url))
+        assert "disabled" in inbox.link_status.text()
+        inbox._on_link_clicked(QUrl(spam.link_url))
+    assert events(window.ctx) == before                       # nothing recorded
+    assert inbox.consequences == []
+
+    inbox.folders.setCurrentRow(0)
+    inbox.message_list.setCurrentRow(0)
+    assert inbox.report_button.isVisibleTo(inbox) and inbox.report_button.isEnabled()
+    assert not inbox.banner.isVisibleTo(inbox)                # baseline: no banners
+
+
+def test_search_filters_both_folders(window):
+    inbox = window.page("Simulated inbox")
+    window.navigate("Simulated inbox")
+    inbox.start()
+    target = inbox.view.emails[3]
+    inbox.search.setText(target.subject[:12])
+    visible = [r for r in range(inbox.message_list.count()) if not inbox.message_list.isRowHidden(r)]
+    assert 3 in visible and len(visible) < inbox.message_list.count()
+    inbox.search.clear()
+    assert not any(inbox.message_list.isRowHidden(r) for r in range(inbox.message_list.count()))
+
+
+def test_review_replay_and_filter_card(trainee, ml_env):
+    from phishsense.ui.dialogs import ReplayDialog
+    ctx = trainee
+    view = ctx.call(facade.start_or_resume, ctx.user_id)
+    for e in view.emails:
+        ctx.call(facade.record_event, ctx.user_id, view.id, e.id, config.EVENT_OPEN)
+        if e.link_url:
+            ctx.call(facade.record_event, ctx.user_id, view.id, e.id, config.EVENT_LINK_CLICK)
+    result = ctx.call(facade.complete, ctx.user_id, view.id)
+    dlg = ResultsDialog(result)
+    assert dlg.tree.topLevelItemCount() == len(result.rows)
+    opened = []
+    dlg.open_replay = opened.append
+    dlg._on_double_click(dlg.tree.topLevelItem(2).child(0) or dlg.tree.topLevelItem(2), 0)
+    assert opened == [result.rows[2]]
+    for row in result.rows:
+        ReplayDialog(row, "t", "i", "#000").close()
+    dlg.close()
+
+
+def test_checker_page(window):
+    page = window.page("Check an email")
+    window.navigate("Check an email")
+    assert page.run_check() is None and "Paste" in page.findings.text()
+    page._load_example(1)
+    assert page.report.verdict == "Likely phishing"
+    assert page.result_card.isVisibleTo(page) and "Warning signs found" in page.findings.text()
+    page.clear()
+    assert page.report is None and not page.body.toPlainText()
+
+
+def test_progress_shows_training_effect(window):
+    window.navigate("Progress")
+    page = window.page("Progress")
+    assert "Complete a simulation" in page.effect_summary.text()
+    assert page.effect_table.rowCount() == 0
