@@ -12,6 +12,7 @@ Every function that touches a user's data checks ownership.
 from __future__ import annotations
 
 import html
+import re
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -28,7 +29,18 @@ from phishsense.data.models import (
     TrainingAssignment,
     User,
 )
-from phishsense.services import adaptive, auth, features, pipeline, quiz, simulation, tracking
+from phishsense.services import (
+    adaptive,
+    auth,
+    effectiveness,
+    features,
+    gateway,
+    pipeline,
+    quiz,
+    redflags,
+    simulation,
+    tracking,
+)
 from phishsense.services.ml import registry
 
 
@@ -153,6 +165,24 @@ class InboxEmail:
     indicators: tuple[str, ...]
     decision: str | None
     opened: bool
+    snippet: str = ""                          # first words of the body, for the message list
+    gateway_verdict: str = config.GATEWAY_CLEAN  # banner the mail gateway attached
+    gateway_reasons: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class SpamEmail:
+    """A message the gateway quarantined (Spam folder). Read-only, not scored."""
+    code: str
+    sender_name: str
+    sender_address: str
+    subject: str
+    body_html: str
+    link_url: str | None
+    attachment_name: str | None
+    snippet: str
+    reasons: tuple[str, ...]        # why the gateway caught it
+    indicators: tuple[str, ...]     # why it is phishing
 
 
 @dataclass(frozen=True)
@@ -160,6 +190,7 @@ class SessionView:
     id: int
     kind: str
     emails: list[InboxEmail]
+    spam: tuple[SpamEmail, ...] = ()
 
     @property
     def handled(self) -> int:
@@ -176,6 +207,34 @@ def render_body(email: Email) -> str:
     return email.body.replace("{link}", anchor)
 
 
+def snippet(body_html: str, length: int = 90) -> str:
+    """Plain-text preview of a body for the message list."""
+    text = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", body_html)).split())
+    return text if len(text) <= length else text[: length - 1].rstrip() + "…"
+
+
+def replay(email) -> redflags.Replay:
+    """Annotated replay of an inbox email or review row (red flags highlighted
+    for phishing; plain rendering for genuine mail)."""
+    return redflags.replay(
+        sender_name=email.sender_name, sender_address=email.sender_address,
+        subject=email.subject, body_html=email.body_html, link_text=email.link_text,
+        link_url=email.link_url, attachment_name=email.attachment_name,
+        annotate=email.is_phishing,
+    )
+
+
+def _spam_view(record: dict, blocked: dict[str, str]) -> SpamEmail:
+    email = gateway.as_email(record)
+    body = render_body(email)
+    return SpamEmail(
+        code=record["code"], sender_name=email.sender_name, sender_address=email.sender_address,
+        subject=email.subject, body_html=body, link_url=email.link_url,
+        attachment_name=email.attachment_name, snippet=snippet(body),
+        reasons=gateway.spam_reasons(record, blocked), indicators=tuple(record["indicators"]),
+    )
+
+
 def _owned_session(session: Session, user_id: int, sim_id: int) -> SimulationSession:
     sim = session.get(SimulationSession, sim_id)
     if sim is None or sim.user_id != user_id:
@@ -190,14 +249,20 @@ def _session_view(session: Session, sim: SimulationSession) -> SessionView:
         events = tracking.events_for(session, sim, e)
         decision = next((tracking.DECISION_EVENTS[ev.event_type][0]
                          for ev in events if ev.event_type in tracking.DECISION_EVENTS), None)
+        body = render_body(e)
         emails.append(InboxEmail(
             id=e.id, position=delivery.position, sender_name=e.sender_name,
-            sender_address=e.sender_address, subject=e.subject, body_html=render_body(e),
+            sender_address=e.sender_address, subject=e.subject, body_html=body,
             link_text=e.link_text, link_url=e.link_url, attachment_name=e.attachment_name,
             is_phishing=e.is_phishing, indicators=tuple(e.indicators), decision=decision,
             opened=any(ev.event_type == config.EVENT_OPEN for ev in events),
+            snippet=snippet(body),
+            gateway_verdict=delivery.gateway_verdict or config.GATEWAY_CLEAN,
+            gateway_reasons=tuple(delivery.gateway_reasons or ()),
         ))
-    return SessionView(sim.id, sim.kind, emails)
+    blocked = gateway.blocked_domains(session)
+    spam = tuple(_spam_view(r, blocked) for r in gateway.spam_for(session, sim))
+    return SessionView(sim.id, sim.kind, emails, spam)
 
 
 def start_or_resume(session: Session, user_id: int) -> SessionView:
@@ -233,6 +298,12 @@ class ReviewRow:
     decision: str
     correct: bool | None
     indicators: tuple[str, ...]
+    # For the red-flag replay and the filter summary.
+    body_html: str = ""
+    link_text: str | None = None
+    link_url: str | None = None
+    attachment_name: str | None = None
+    gateway_verdict: str = config.GATEWAY_CLEAN
 
 
 @dataclass(frozen=True)
@@ -266,6 +337,15 @@ class ResultView:
     phishing_total: int
     phishing_reported: int
     phishing_compromised: int
+    spam_caught: int = 0                       # quarantined by the gateway this session
+    newly_blocked: tuple[str, ...] = ()        # domains your reports added to the blocklist
+
+    @property
+    def phishing_unflagged(self) -> int:
+        """Phishing emails the gateway let through without any banner: the
+        ones only the trainee could catch."""
+        return sum(1 for r in self.rows
+                   if r.is_phishing and r.gateway_verdict == config.GATEWAY_CLEAN)
 
 
 def _assignment_info(a: TrainingAssignment) -> AssignmentInfo:
@@ -277,10 +357,14 @@ def complete(session: Session, user_id: int, sim_id: int) -> ResultView:
     sim = _owned_session(session, user_id, sim_id)
     done = pipeline.complete_session(session, sim)
     summary = done.summary
+    verdicts = {d.email_id: d.gateway_verdict or config.GATEWAY_CLEAN for d in sim.deliveries}
     rows = [
         ReviewRow(i.position, i.email.subject, i.email.sender_name, i.email.sender_address,
                   category_label(i.email.category), i.email.is_phishing, i.outcome.decision,
-                  i.outcome.correct, tuple(i.email.indicators))
+                  i.outcome.correct, tuple(i.email.indicators),
+                  body_html=render_body(i.email), link_text=i.email.link_text,
+                  link_url=i.email.link_url, attachment_name=i.email.attachment_name,
+                  gateway_verdict=verdicts.get(i.email.id, config.GATEWAY_CLEAN))
         for i in sorted(summary.items, key=lambda i: i.position)
     ]
     return ResultView(
@@ -292,6 +376,8 @@ def complete(session: Session, user_id: int, sim_id: int) -> ResultView:
         phishing_total=summary.phishing_total,
         phishing_reported=summary.phishing_reported,
         phishing_compromised=summary.phishing_compromised,
+        spam_caught=len(gateway.spam_for(session, sim)),
+        newly_blocked=done.newly_blocked,
     )
 
 
@@ -404,6 +490,7 @@ class ProgressPoint:
 class ProgressData:
     points: list[ProgressPoint]
     levels: dict[str, int]
+    effectiveness: effectiveness.Effectiveness | None = None
 
     @property
     def latest(self) -> ProgressPoint | None:
@@ -431,4 +518,5 @@ def progress(session: Session, user_id: int) -> ProgressData:
             risk_level=pred.risk_level if pred else None,
             profile=pred.profile if pred else None,
         ))
-    return ProgressData(points, adaptive.current_levels(session, user))
+    return ProgressData(points, adaptive.current_levels(session, user),
+                        effectiveness.for_user(session, user))

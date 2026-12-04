@@ -124,8 +124,17 @@ def _play(db: Session, sim, persona, index: int, rng: np.random.Generator,
     return clock
 
 
-def _do_required_training(db: Session, user: User, skill: float, rng: random.Random) -> int:
+def _do_required_training(db: Session, user: User, skill: float, rng: random.Random,
+                          when: datetime) -> int:
+    """Take quizzes as the persona would. Passed trainings are dated shortly
+    after ``when`` (the session just played), on the same back-dated timeline
+    as the sessions, so before/after comparisons see them in the right order."""
     attempts = 0
+
+    def date_if_passed(assignment) -> None:
+        if assignment.completed_at is not None:
+            assignment.completed_at = when + timedelta(minutes=10 * attempts)
+
     for assignment in adaptive.open_assignments(db, user):
         if not assignment.mandatory:
             continue
@@ -138,6 +147,7 @@ def _do_required_training(db: Session, user: User, skill: float, rng: random.Ran
                 quiz.answer(db, user, attempt, q, right if rng.random() < skill else wrong,
                             time_ms=int(rng.uniform(4000, 25000)))
             if quiz.finish_quiz(db, user, attempt).passed:
+                date_if_passed(assignment)
                 break
     # Some trainees also do their optional training.
     for assignment in adaptive.open_assignments(db, user):
@@ -149,6 +159,8 @@ def _do_required_training(db: Session, user: User, skill: float, rng: random.Ran
                 quiz.answer(db, user, attempt, q, right if rng.random() < skill else
                             (right + 1) % len(q.options))
             quiz.finish_quiz(db, user, attempt)
+            date_if_passed(assignment)
+    db.flush()
     return attempts
 
 
@@ -189,9 +201,12 @@ def generate(db: Session, n_users: int = 24, *, seed: int = 7,
                 break  # still blocked by required training it could not pass
             sim.started_at = clock
             clock = _play(db, sim, _in_session(kind, persona, index), index, rng_np, clock)
-            pipeline.complete_session(db, sim, now=clock)
+            done = pipeline.complete_session(db, sim, now=clock)
+            for assignment in done.assignments:      # back-date with the session
+                if assignment.assigned_at is None or assignment.assigned_at > clock:
+                    assignment.assigned_at = clock
             sessions += 1
-            quiz_attempts += _do_required_training(db, user, QUIZ_SKILL[kind], rng)
+            quiz_attempts += _do_required_training(db, user, QUIZ_SKILL[kind], rng, clock)
             clock += timedelta(days=float(rng_np.uniform(1, 5)))
             if clock >= now:
                 break

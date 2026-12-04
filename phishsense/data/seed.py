@@ -76,11 +76,17 @@ def _email_records() -> list[dict]:
 
 
 def seed_content(session: Session) -> dict[str, SyncResult]:
-    return {
+    from phishsense.services import gateway  # services import data; keep the cycle lazy
+
+    results = {
         "emails": _sync(session, Email, _email_records()),
         "training modules": _sync(session, TrainingModule, content.MODULES),
         "quiz questions": _sync(session, QuizQuestion, content.QUESTIONS),
     }
+    added = gateway.sync_threat_feed(session)
+    results["threat-feed domains"] = SyncResult(
+        inserted=added, unchanged=len(gateway.threat_feed_domains()) - added)
+    return results
 
 
 def ensure_admin(

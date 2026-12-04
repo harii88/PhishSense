@@ -161,6 +161,22 @@ QUIZ_PASS_SCORE = 0.70
 
 RANDOM_SEED = 42
 
+# Mail gateway: the spam/phishing filter that screens mail before delivery
+# (DESIGN.md section 14). It is deliberately imperfect, like real filters:
+# it catches known-bad domains and crude technical signs, and lets through
+# well-made phishing that only a person can judge.
+GATEWAY_CLEAN = "clean"        # delivered to the inbox with no banner
+GATEWAY_WARNING = "warning"    # delivered with a yellow "Be careful" banner
+GATEWAY_DANGER = "danger"      # delivered with a red banner: domain reported by colleagues
+GATEWAY_SPAM = "spam"          # quarantined in the Spam folder, links disabled
+GATEWAY_VERDICTS = (GATEWAY_CLEAN, GATEWAY_WARNING, GATEWAY_DANGER, GATEWAY_SPAM)
+GATEWAY_WARN_SCORE = 2         # heuristic score at or above this -> warning banner
+SPAM_FOLDER_SIZE = 3           # quarantined emails shown in each session's Spam folder
+
+BLOCK_SOURCE_FEED = "threat_feed"   # known-bad domains the filter ships with
+BLOCK_SOURCE_REPORT = "user_report"  # domains added because a trainee reported them
+BLOCK_SOURCES = (BLOCK_SOURCE_FEED, BLOCK_SOURCE_REPORT)
+
 # Machine learning (DESIGN.md section 6)
 SYNTHETIC_USERS = 800
 SYNTHETIC_MAX_HISTORY_SESSIONS = 4     # each synthetic user has 1..N past sessions

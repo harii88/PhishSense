@@ -76,8 +76,20 @@ QLineEdit, QComboBox {{ background: white; border: 1px solid {BORDER}; border-ra
 QLineEdit:focus, QComboBox:focus {{ border-color: {ACCENT}; }}
 QListWidget, QTreeWidget, QTableWidget, QTextBrowser {{ background: white;
     border: 1px solid {BORDER}; border-radius: 8px; }}
-QListWidget#MessageList::item {{ padding: 8px; border-bottom: 1px solid {BORDER}; }}
-QListWidget#MessageList::item:selected {{ background: #dbeafe; color: {TEXT}; }}
+QListWidget#MessageList {{ border-radius: 12px; }}
+#FolderList {{ background: transparent; border: none; outline: 0; font-size: 10.5pt; }}
+#FolderList::item {{ padding: 9px 14px; border-radius: 16px; margin: 1px 4px; }}
+#FolderList::item:selected {{ background: #d3e3fd; color: #041e49; font-weight: 600; }}
+#FolderList::item:hover:!selected {{ background: #e8eaed; }}
+#SearchBox {{ background: #e9eef6; border: 1px solid transparent; border-radius: 20px;
+             padding: 8px 16px; font-size: 10.5pt; }}
+#SearchBox:focus {{ background: white; border-color: {BORDER}; }}
+#ReadingPane {{ background: white; border: 1px solid {BORDER}; border-radius: 12px; }}
+#MailSubject {{ font-size: 15pt; font-weight: 400; padding: 8px 0; }}
+#MailBody {{ border: none; }}
+#DetailsButton {{ border: none; background: transparent; color: {SLATE}; padding: 0; }}
+#DetailsButton:checked {{ color: {ACCENT}; }}
+#SenderDetails {{ color: {SLATE}; background: #f8fafc; border-radius: 6px; padding: 2px 6px; }}
 QHeaderView::section {{ background: #f8fafc; border: none; border-bottom: 1px solid {BORDER};
                         padding: 6px; font-weight: 600; }}
 #StatusBarLink {{ background: #f8fafc; border: 1px solid {BORDER}; border-radius: 6px;

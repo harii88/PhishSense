@@ -93,14 +93,17 @@ class Chart(FigureCanvasQTAgg):
         ax.yaxis.set_major_formatter(lambda v, _: f"{v:.0%}")
         self._finish()
 
-    def rate_history(self, numbers: Sequence[int], series: dict[str, Sequence[float]]) -> None:
-        title = "Click rate and report accuracy (rolling window)"
+    def rate_history(self, numbers: Sequence[int], series: dict[str, Sequence[float | None]],
+                     title: str = "Click rate and report accuracy (rolling window)") -> None:
         if not numbers:
             return self._empty(title, "No sessions yet.")
         ax = self._axes(title)
         colours = [theme.BAD, theme.GOOD, theme.ACCENT, theme.WARN]
         for (label, values), colour in zip(series.items(), colours):
-            ax.plot(numbers, values, marker="o", label=label, color=colour, linewidth=2)
+            pairs = [(n, v) for n, v in zip(numbers, values) if v is not None]
+            if pairs:
+                xs, ys = zip(*pairs)
+                ax.plot(xs, ys, marker="o", label=label, color=colour, linewidth=2)
         ax.set_ylim(-0.02, 1.02)
         ax.set_xticks(list(numbers))
         ax.set_xlabel("session", fontsize=8, color=theme.SLATE)

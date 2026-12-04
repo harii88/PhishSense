@@ -132,7 +132,8 @@ A session is **failed** if the user compromised at least one phishing email (cli
 
 ## 4. Simulated inbox (how behaviour is observed)
 
-Gmail-like three-pane window: folder list · message list · reading pane.
+Webmail-style three-pane window: folder list (Inbox, Spam) · searchable message list with sender
+avatars, previews and banner chips · reading pane with the mail gateway's banner (section 14).
 
 - The reading pane is a `QTextBrowser` with `setOpenLinks(False)` and `setOpenExternalLinks(False)`, so no URL is ever opened.
 - **Hover inspection:** Qt's `highlighted(QUrl)` signal fires when the pointer enters/leaves a link. While hovering, the status bar at the bottom shows the *real* target (`link_actual_url`), exactly as a real mail client does. Hover start/end gives `link_hover` duration. A spoofed email's visible text says one domain; the status bar shows another — the user only sees it if they inspect.
@@ -313,3 +314,134 @@ No duplicate open assignments; finished ones are kept for history.
 3. Rolling window of **3 sessions** for features; session size **8 emails (5 phishing / 3 legitimate)**.
 4. "Failed session" = at least one phishing link click or attachment open.
 5. Feedback: immediate teachable moment on a compromise, full review at session end.
+
+---
+
+## Revision after the project review (2026-12)
+
+The faculty review raised three points. Each is answered by a feature below; none of
+them changes the measured behaviour, the features or the models (sections 5-6).
+
+| Review point | Answer | Section |
+|---|---|---|
+| "Suspicious mail should be detected before it reaches the user." | A simulated **mail gateway** filters mail first. It quarantines known phishing and flags crude attacks, and it lets well-made phishing through, because no filter can judge a plausible request from a look-alike domain. Trainee reports feed its blocklist. Detection and training are presented as two layers that need each other. | 14 |
+| "You say you train users, but how? And does it work in real situations?" | The training method is explicit: **embedded training** (the red-flag replay at the moment of a mistake, section 15), then lessons and quizzes, then re-testing at adapted difficulty. Its effect is **measured**, not only predicted (section 16). A **real email checker** carries the habits to real mail (section 17). | 15-17 |
+| "Make it work like a real mail client (Gmail)." | The simulated inbox now looks and behaves like a familiar webmail client: folders (Inbox, Spam), search, sender avatars, previews, warning banners, a Report phishing button. No real account is connected; the app stays offline. | 4, 14 |
+
+## 14. Mail gateway (spam / phishing filter)
+
+`services/gateway.py`. Runs when a session starts (`simulation.start_session`) and when one
+ends (`pipeline.complete_session`).
+
+**Verdicts**
+
+| Verdict | When | What the trainee sees |
+|---|---|---|
+| `spam` | sender or link domain is on the shipped **threat feed** | email is in the **Spam** folder; links and attachment disabled; "Why is this message in Spam?" with the reasons |
+| `danger` | sender or link domain was **reported by a trainee** in this installation | red banner "This message seems dangerous" |
+| `warning` | heuristic score ≥ 2 | yellow banner "Be careful with this message" with the reasons |
+| `clean` | everything else | no banner |
+
+**Heuristic score** (signals a filter can check without understanding the message):
+executable attachment +3 (`.exe .scr .bat .js .vbs .lnk`); other code-carrying attachment +1
+(`.zip .xlsm .docm .html .iso ...`); unencrypted `http://` link +1; spam wording
+(`urgent`, `final notice`, `!!!`, two or more words in capitals, ...) +1.
+On the catalogue this flags 4 of 24 phishing emails (all level 1) and no genuine email; every
+level-3 email gets through unflagged. That is deliberate and tested
+(`test_filter_is_deliberately_imperfect`): it reproduces the situation that makes training
+necessary. The heuristic does not use look-alike detection or link-text mismatch, because those
+are exactly the judgements the training teaches people to make.
+
+**Threat feed and Spam folder.** `content/spam.py` holds 6 crude mass-phishing emails (prize,
+crypto, customs fee, suspended account, `.pdf.exe` receipt, tax refund) on 6 fictional domains.
+Those domains are the threat feed (`blocked_domains`, source `threat_feed`, loaded by the seed).
+Each session's Spam folder shows 3 of them (`spam_deliveries`). They are never scored and nothing
+done in the Spam folder is recorded. The feed and the training catalogue never share a domain
+(tested).
+
+**Reports feed the blocklist.** When a session completes, the untrusted sender and link domains of
+every phishing email the trainee **reported** are added to `blocked_domains` (source
+`user_report`, with a report count and the first reporter). From then on, any adaptive session
+in the installation shows a red banner on mail from those domains. Trusted domains are never
+blocked: reporting a genuine email is a false alarm a security team would dismiss. The session
+review tells the trainee which domains their reports blocked.
+
+**What stays the same.** Composition, scoring, features and both models are unchanged: delivered
+emails are "the mail that got past the filter". The **baseline** is shown with no banners
+(it measures the person alone and stays identical for everyone); its Spam folder is still shown.
+Banners can make an adaptive session easier; the synthetic training data does not model them.
+This is accepted: in real life people also see banners, and the models are retrained on real
+sessions.
+
+**Schema.** New tables `blocked_domains`, `spam_deliveries`; new nullable columns
+`session_emails.gateway_verdict`, `session_emails.gateway_reasons` (added automatically to
+existing databases by `init_db`). Sessions started before the upgrade are treated as `clean`.
+
+## 15. Training method: the red-flag replay (embedded training)
+
+`services/redflags.py`, `ui/dialogs.ReplayDialog`.
+
+The training is a loop with four steps, each now visible in the app:
+
+1. **Realistic exposure** - the simulated inbox, with the filter in front of it.
+2. **Feedback at the moment of the mistake** - clicking a phishing link or attachment opens the
+   *same email again* with every red flag highlighted where it occurs and numbered: the
+   sender address, where the link really goes (with "read the domain from the right"), the
+   attachment type, generic greetings, pressure words, unusual requests. Each flag says what
+   it means; below them, **"Next time"** lists the habit that would have caught it (open the
+   sender details; hover before clicking; never open programs or macro files; slow down when
+   rushed; verify unusual requests through a known channel). Teaching at the moment of the
+   mistake, on the message that caused it, is the approach usually called embedded training in
+   phishing-awareness research.
+3. **Targeted lessons and quizzes** - assigned from the measured weakness and behaviour profile
+   (section 7), with instant feedback per answer (section 8).
+4. **Re-testing** - the next inbox has more of the weak attack type at the adapted level.
+
+The replay is also available for every email in the session review (double-click a row), so
+correct decisions are reinforced and missed emails are explained. The analysis is rule-based
+and deterministic: sender and link domains against the trusted domains (digit swaps, wrong
+ending, brand inside another name, typosquatting), the visible link text vs the real target,
+attachment extensions, and phrase lists. Every catalogue phishing email has at least one
+sender, link or attachment flag and no genuine email has one (tested). The replay never contains
+a clickable link.
+
+## 16. Measuring whether the training works
+
+`services/effectiveness.py`; trainee *Progress* page (first card), admin *Overview*, page 5 of
+the PDF report.
+
+The rest of the app *predicts* risk; this module *measures* change from what trainees did:
+
+- **Each session on its own** - mistake rate and report rate per session (not the 3-session
+  rolling window), so change is not smoothed away. A mistake is a phishing email clicked/opened
+  or marked safe.
+- **Before / after each training** - for every completed assignment: the trainee's rate on what
+  it teaches, in sessions completed up to when it was assigned vs sessions completed after its
+  quiz was passed. Attack-type topics: mistakes on that type. *Pause and inspect*: phishing
+  links/attachments opened. *Reporting*: phishing reported (higher is better).
+- **First vs latest session** per trainee; for the admin, the mean over trainees with two or
+  more sessions and how many improved, stayed the same or got worse.
+
+Caveats shown with the numbers: later sessions are usually harder (the mean difficulty is shown
+next to them), and there is no untrained comparison group, so this shows change, not proof of
+cause. A proper evaluation would compare with a control group and re-test after a delay; the
+data model already supports both (every session is stored with its date).
+
+*Sample data:* the generator back-dates sessions; it now dates new assignments and passed quizzes
+on the same timeline, otherwise no "after" sessions would exist for sample users.
+
+## 17. Real email checker
+
+`services/checker.py`, trainee page *Check an email*.
+
+The trainee pastes an email they really received (sender line, subject, text, attachment names).
+The same analysis is applied to real-world input, with checks that matter outside the fictional
+world: organisation display name on a free webmail address; another address hidden in the display
+name; digits replacing letters or punycode (`xn--`) in a domain; security words in a domain; links
+to bare IP addresses, shorteners, `@` tricks, `http://`, unusual endings, long host names that must
+be read from the right, links to a domain other than the sender's; dangerous attachment names;
+greeting, pressure and request phrases. Points add up to *Likely phishing* (≥ 5), *Suspicious*
+(≥ 2) or *No common warning signs found*. The last one always comes with the caveat that it
+does not prove the email is safe. Each finding names the habit and the related lesson.
+Nothing is stored, looked up or sent, and no link is opened. Two fictional examples are built in
+for demonstrations.

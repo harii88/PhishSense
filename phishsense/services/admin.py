@@ -36,7 +36,7 @@ from phishsense.data.models import (
     TrainingAssignment,
     User,
 )
-from phishsense.services import facade, features, sample_data
+from phishsense.services import effectiveness, facade, features, sample_data
 from phishsense.services.features import FEATURE_NAMES
 from phishsense.services.ml import registry
 
@@ -138,6 +138,12 @@ def overview(session: Session, admin_id: int) -> Overview:
         mean_report_accuracy=float(np.mean([f.report_accuracy for f in feats.values()]))
         if feats else None,
     )
+
+
+def training_effect(session: Session, admin_id: int) -> effectiveness.ProgrammeEffect:
+    """Measured change across all trainees (services/effectiveness.py)."""
+    _require_admin(session, admin_id)
+    return effectiveness.for_programme(session, _trainees(session))
 
 
 # ---------------------------------------------------------------------------

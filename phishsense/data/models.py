@@ -209,9 +209,45 @@ class SessionEmail(Base):
     )
     email_id: Mapped[int] = mapped_column(ForeignKey("emails.id"), primary_key=True)
     position: Mapped[int] = mapped_column(Integer)
+    # What the mail gateway decided when the email was delivered (None: sessions
+    # started before the gateway existed, treated as clean).
+    gateway_verdict: Mapped[str | None] = mapped_column(String(10))
+    gateway_reasons: Mapped[list[str] | None] = mapped_column(JSON)
 
     session: Mapped[SimulationSession] = relationship(back_populates="deliveries")
     email: Mapped[Email] = relationship()
+
+
+class SpamDelivery(Base):
+    """Emails the gateway quarantined in a session's Spam folder. They come
+    from the static spam catalogue (content.SPAM_EMAILS), are never scored and
+    their links cannot be clicked."""
+
+    __tablename__ = "spam_deliveries"
+
+    session_id: Mapped[int] = mapped_column(
+        ForeignKey("simulation_sessions.id", ondelete="CASCADE"), primary_key=True
+    )
+    position: Mapped[int] = mapped_column(Integer, primary_key=True)
+    code: Mapped[str] = mapped_column(String(40))
+
+
+class BlockedDomain(Base):
+    """The gateway's blocklist: shipped threat-feed domains plus domains that
+    trainees reported. Shared by everyone in the installation."""
+
+    __tablename__ = "blocked_domains"
+    __table_args__ = (
+        CheckConstraint(_one_of("source", config.BLOCK_SOURCES), name="ck_blocked_source"),
+    )
+
+    domain: Mapped[str] = mapped_column(String(200), primary_key=True)
+    source: Mapped[str] = mapped_column(String(20))
+    report_count: Mapped[int] = mapped_column(Integer, default=0)
+    first_reported_by: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    added_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class BehaviourEvent(Base):
